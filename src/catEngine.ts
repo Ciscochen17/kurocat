@@ -13,6 +13,10 @@ import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
 
 export const LOGICAL_W = 420;
 export const LOGICAL_H = 440;
+const MOUSE_TILT = -0.06;
+const MOUSE_HOP_SCALE = 1.35;
+const WHEEL_TOP = 5;
+const WHEEL_HEIGHT = 7.6;
 export type CatBreed = 'black' | 'ragdoll' | 'dafeiyu';
 export type KeyboardOrientation = 'cat' | 'viewer';
 export type TailKeyMode = 'smart' | 'custom' | 'edge' | 'off';
@@ -545,6 +549,10 @@ export class KuroCatEngine {
     const ang = this.kbTiltRad + (isCatFacing ? Math.PI : 0);
     const c = Math.cos(ang);
     const s = Math.sin(ang);
+    const mouseContact = this.blendMouseWheelContact({
+      x: mx + localBtnX * c - localBtnY * s,
+      y: my + localBtnX * s + localBtnY * c,
+    });
     return {
       logicalW: this.logicalW,
       kbCenterX: this.kbCenterX,
@@ -552,8 +560,8 @@ export class KuroCatEngine {
       kbWidth: this.kbWidth,
       kbHeight: this.kbHeight,
       kbTiltRad: this.kbTiltRad,
-      mouseBtnX: mx + localBtnX * c - localBtnY * s,
-      mouseBtnY: my + localBtnX * s + localBtnY * c,
+      mouseBtnX: mouseContact.x,
+      mouseBtnY: mouseContact.y,
       mouseNX: this.lastMouseNX,
       mouseLeft: this.mouseLeftDown,
       mouseRight: this.mouseRightDown,
@@ -601,6 +609,9 @@ export class KuroCatEngine {
   private mouseMiddlePress = 0;
   private lastMouseClickAt = -10000;
   private mouseScrollFlash = 0;
+  private mouseScrollTarget = 0;
+  private mouseScrollOffset = 0;
+  private mouseScrollReach = 0;
   private lastMouseMoveAt = -10000;
   private lastMouseNY = 0.5;
   private lastCursorEyeAt = -10000;
@@ -1297,10 +1308,17 @@ export class KuroCatEngine {
     }
   }
 
-  public onMouseWheel(): void {
+  public onMouseWheel(delta: number): void {
+    if (!Number.isFinite(delta) || delta === 0) return;
+
     const now = performance.now();
     this.wakeCat(now);
     this.mouseScrollFlash = 1;
+    // Native deltas are positive for up, while screen Y increases downward.
+    const direction = -Math.sign(delta);
+    const travel = 2 + Math.min(Math.abs(delta) / 120, 1);
+    const sameDirectionTravel = Math.max(0, this.mouseScrollTarget * direction);
+    this.mouseScrollTarget = direction * Math.min(5, sameDirectionTravel + travel);
     this.lastMouseMoveAt = now;
     this.lastMouseClickAt = now;
     this.dafeiyu.resetLeftHandForMouse();
@@ -1574,6 +1592,10 @@ export class KuroCatEngine {
       this.mouseMiddlePress = Math.max(0, this.mouseMiddlePress - dt * 5.8);
     }
     this.mouseScrollFlash = Math.max(0, this.mouseScrollFlash - dt * 4.5);
+    this.mouseScrollOffset += (this.mouseScrollTarget - this.mouseScrollOffset) * (1 - Math.exp(-32 * dt));
+    this.mouseScrollTarget *= Math.exp(-9 * dt);
+    const scrollReach = this.mouseScrollFlash > 0.25 ? 1 : 0;
+    this.mouseScrollReach += (scrollReach - this.mouseScrollReach) * (1 - Math.exp(-26 * dt));
     this.mouseBadges = this.mouseBadges.filter((b) => now - b.createdAt < b.lifetime);
 
     while (this.recentKeyTimes.length > 0 && now - this.recentKeyTimes[0] > 950) {
@@ -1987,6 +2009,26 @@ export class KuroCatEngine {
     return best;
   }
 
+  private blendMouseWheelContact(rest: Vec2): Vec2 {
+    if (this.mouseScrollReach < 0.01) return rest;
+
+    const orientation = this.keyboardOrientation === 'cat' ? 1 : -1;
+    const wheelCenter = WHEEL_TOP + WHEEL_HEIGHT / 2 + this.mouseMiddlePress * 0.8;
+    const stroke = Math.max(-3.5, Math.min(3.5, this.mouseScrollOffset));
+    const wheelY = orientation * wheelCenter + stroke;
+    // Bring the paw's edge to the wheel from the cat's side so the treads stay visible.
+    const pawCenterX = 12;
+    const c = Math.cos(MOUSE_TILT);
+    const s = Math.sin(MOUSE_TILT);
+    const contactX = this.mouseBaseX + this.mouseOffsetX + pawCenterX * c - wheelY * s;
+    const contactY = this.mouseBaseY + this.mouseOffsetY + this.deskHopY * MOUSE_HOP_SCALE
+      + pawCenterX * s + wheelY * c;
+    return {
+      x: rest.x + (contactX - rest.x) * this.mouseScrollReach,
+      y: rest.y + (contactY - rest.y) * this.mouseScrollReach,
+    };
+  }
+
   private updatePaw(paw: PawState, dt: number, now: number): void {
     const liveMouseX = this.mouseBaseX + this.mouseOffsetX;
     const liveMouseY = this.mouseBaseY + this.mouseOffsetY;
@@ -2009,6 +2051,7 @@ export class KuroCatEngine {
           y: liveMouseY + 10.0 - anyClickPress * 3.4,
         };
       }
+      paw.target = this.blendMouseWheelContact(paw.target);
       const stillHolding =
         this.mouseLeftDown ||
         this.mouseRightDown ||
@@ -3095,7 +3138,7 @@ export class KuroCatEngine {
 
   private drawMiniMouse(ctx: CanvasRenderingContext2D): void {
     const mx = this.mouseBaseX + this.mouseOffsetX;
-    const my = this.mouseBaseY + this.mouseOffsetY + this.deskHopY * 1.35;
+    const my = this.mouseBaseY + this.mouseOffsetY + this.deskHopY * MOUSE_HOP_SCALE;
     const rx = 18.5;
     const ry = 23.0;
     const lPress = this.mouseLeftPress;
@@ -3105,7 +3148,7 @@ export class KuroCatEngine {
 
     ctx.save();
     ctx.translate(mx, my);
-    ctx.rotate(-0.06);
+    ctx.rotate(MOUSE_TILT);
 
     // Soft 3D base rim / drop shadow
     ctx.save();
@@ -3197,15 +3240,24 @@ export class KuroCatEngine {
     ctx.fill();
 
     ctx.fillStyle = mPress > 0.12 ? colors.middle : '#6b6f78';
-    this.roundRect(ctx, -1.7, 5.0 + this.mouseMiddlePress * 0.8, 3.4, 7.6, 1.7);
+    const wheelTop = WHEEL_TOP + this.mouseMiddlePress * 0.8;
+    this.roundRect(ctx, -1.7, wheelTop, 3.4, WHEEL_HEIGHT, 1.7);
     ctx.fill();
 
+    ctx.save();
+    ctx.clip();
+    const treadSpacing = 2.5;
+    const localScroll = isCatFacing ? this.mouseScrollOffset : -this.mouseScrollOffset;
+    const treadPhase = localScroll % treadSpacing;
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
     ctx.lineWidth = 0.8;
     ctx.beginPath();
-    ctx.moveTo(-1.0, 8.8 + this.mouseMiddlePress * 0.8);
-    ctx.lineTo(1.0, 8.8 + this.mouseMiddlePress * 0.8);
+    for (let y = wheelTop + 1.3 + treadPhase; y < wheelTop + 8.5; y += treadSpacing) {
+      ctx.moveTo(-1.0, y);
+      ctx.lineTo(1.0, y);
+    }
     ctx.stroke();
+    ctx.restore();
 
     ctx.restore(); // end local orientation transform
 

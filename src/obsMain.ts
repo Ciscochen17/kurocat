@@ -107,7 +107,7 @@ function handleInput(p: InputEvent): void {
       engine.onMouseUp(p.button);
       break;
     case 'mouseWheel':
-      engine.onMouseWheel();
+      engine.onMouseWheel(p.delta);
       break;
     case 'privacyTyping':
       engine.onPrivacyTyping();
